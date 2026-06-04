@@ -242,10 +242,19 @@ async def vision_analyze_tool(
         logger.info("User prompt: %s", user_prompt[:100])
         
         # Determine if this is a local file path or a remote URL
-        local_path = Path(image_url)
+        # Expand user path (e.g., ~/) before checking if it is a file or denied
+        expanded_image_url = os.path.expanduser(image_url)
+        local_path = Path(expanded_image_url)
         if local_path.is_file():
             # Local file path (e.g. from platform image cache) -- skip download
-            logger.info("Using local image file: %s", image_url)
+
+            # Security: Check if access to this local path is denied
+            from tools.file_operations import is_path_denied
+            if is_path_denied(expanded_image_url):
+                logger.warning("Access denied to local image file: %s", expanded_image_url)
+                raise PermissionError(f"Access denied: '{image_url}' is a protected system/credential file.")
+
+            logger.info("Using local image file: %s", expanded_image_url)
             temp_image_path = local_path
             should_cleanup = False  # Don't delete cached/local files
         elif _validate_image_url(image_url):
