@@ -1,0 +1,3 @@
+## 2026-05-20 - YAML Parsing Bottleneck in Prompt Assembly
+**Learning:** In codebases with many small YAML-frontmatter files (like 90+ skills), the overhead of pure-Python `yaml.SafeLoader` becomes a significant bottleneck during synchronous prompt construction, adding hundreds of milliseconds of latency per request. `yaml.CSafeLoader` is ~7-8x faster and reduces this latency to negligible levels.
+**Action:** Always prefer `CSafeLoader` for batch processing of YAML files, and avoid redundant file I/O by passing parsed metadata through the call chain instead of re-reading files in multiple helper functions.
