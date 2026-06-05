@@ -1,0 +1,3 @@
+## 2025-05-14 - YAML Parsing and I/O Bottlenecks in Prompt Assembly
+**Learning:** System prompt assembly that iterates over many small files (like the 91+ skill files in `skills/`) is highly sensitive to YAML parsing overhead and redundant I/O. The pure-Python `yaml.SafeLoader` is ~8x slower than `yaml.CSafeLoader`. In addition, reading and parsing the same frontmatter multiple times per file (once for description, once for conditions) adds measurable latency.
+**Action:** Always prefer `yaml.CSafeLoader` for batch parsing. Consolidate file I/O so each file is read once and the parsed data is reused throughout the assembly pipeline.
