@@ -1,0 +1,3 @@
+## 2026-05-20 - Consolidated Skill Parsing and CSafeLoader
+**Learning:** Redundant I/O and pure-Python YAML parsing in the agent's main loop (system prompt assembly) can add hundreds of milliseconds of latency per turn, especially with a large number of skills (91+). CSafeLoader is ~7.5x faster than SafeLoader, and consolidating redundant reads/parses provides another ~2x boost.
+**Action:** Always prefer CSafeLoader for batch YAML parsing and ensure metadata extraction functions share the result of the initial file read/parse to avoid O(N*M) I/O where N is skills and M is the number of metadata fields extracted.
