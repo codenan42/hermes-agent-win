@@ -88,11 +88,47 @@ load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(__file__).resolve(
 # Bridge config.yaml values into the environment so os.getenv() picks them up.
 # config.yaml is authoritative for terminal settings — overrides .env.
 _config_path = _hermes_home / 'config.yaml'
+
+# -----------------------------------------------------------------
+# Optimized config loading with caching and CSafeLoader support
+# -----------------------------------------------------------------
+_config_cache = {"data": None, "mtime": 0, "path": None}
+
+def _get_gateway_config_data() -> dict:
+    """Load and cache config.yaml data with mtime-based invalidation.
+    Uses CSafeLoader if available for ~7x faster parsing.
+    """
+    global _config_cache
+    path = _hermes_home / 'config.yaml'
+    if not path.exists():
+        return {}
+
+    try:
+        mtime = os.path.getmtime(path)
+        if (
+            _config_cache["data"] is not None
+            and _config_cache["mtime"] == mtime
+            and _config_cache.get("path") == path
+        ):
+            return _config_cache["data"]
+
+        import yaml
+        try:
+            from yaml import CSafeLoader as Loader
+        except ImportError:
+            from yaml import SafeLoader as Loader
+
+        with open(path, encoding="utf-8") as f:
+            data = yaml.load(f, Loader=Loader) or {}
+
+        _config_cache = {"data": data, "mtime": mtime, "path": path}
+        return data
+    except Exception:
+        return _config_cache["data"] or {}
+
 if _config_path.exists():
     try:
-        import yaml as _yaml
-        with open(_config_path, encoding="utf-8") as _f:
-            _cfg = _yaml.safe_load(_f) or {}
+        _cfg = _get_gateway_config_data()
         # Top-level simple values (fallback only — don't override .env)
         for _key, _val in _cfg.items():
             if isinstance(_val, (str, int, float, bool)) and _key not in os.environ:
@@ -262,16 +298,12 @@ def _resolve_gateway_model() -> str:
     """
     model = os.getenv("HERMES_MODEL") or os.getenv("LLM_MODEL") or "anthropic/claude-opus-4.6"
     try:
-        import yaml as _y
-        _cfg_path = _hermes_home / "config.yaml"
-        if _cfg_path.exists():
-            with open(_cfg_path, encoding="utf-8") as _f:
-                _cfg = _y.safe_load(_f) or {}
-            _model_cfg = _cfg.get("model", {})
-            if isinstance(_model_cfg, str):
-                model = _model_cfg
-            elif isinstance(_model_cfg, dict):
-                model = _model_cfg.get("default", model)
+        cfg = _get_gateway_config_data()
+        model_cfg = cfg.get("model", {})
+        if isinstance(model_cfg, str):
+            model = model_cfg
+        elif isinstance(model_cfg, dict):
+            model = model_cfg.get("default", model)
     except Exception:
         pass
     return model
@@ -645,12 +677,8 @@ class GatewayRunner:
         file_path = os.getenv("HERMES_PREFILL_MESSAGES_FILE", "")
         if not file_path:
             try:
-                import yaml as _y
-                cfg_path = _hermes_home / "config.yaml"
-                if cfg_path.exists():
-                    with open(cfg_path, encoding="utf-8") as _f:
-                        cfg = _y.safe_load(_f) or {}
-                    file_path = cfg.get("prefill_messages_file", "")
+                cfg = _get_gateway_config_data()
+                file_path = cfg.get("prefill_messages_file", "")
             except Exception:
                 pass
         if not file_path:
@@ -683,12 +711,8 @@ class GatewayRunner:
         if prompt:
             return prompt
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                return (cfg.get("agent", {}).get("system_prompt", "") or "").strip()
+            cfg = _get_gateway_config_data()
+            return (cfg.get("agent", {}).get("system_prompt", "") or "").strip()
         except Exception:
             pass
         return ""
@@ -704,12 +728,8 @@ class GatewayRunner:
         """
         effort = ""
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                effort = str(cfg.get("agent", {}).get("reasoning_effort", "") or "").strip()
+            cfg = _get_gateway_config_data()
+            effort = str(cfg.get("agent", {}).get("reasoning_effort", "") or "").strip()
         except Exception:
             pass
         if not effort:
@@ -729,12 +749,8 @@ class GatewayRunner:
     def _load_show_reasoning() -> bool:
         """Load show_reasoning toggle from config.yaml display section."""
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                return bool(cfg.get("display", {}).get("show_reasoning", False))
+            cfg = _get_gateway_config_data()
+            return bool(cfg.get("display", {}).get("show_reasoning", False))
         except Exception:
             pass
         return False
@@ -752,16 +768,12 @@ class GatewayRunner:
         mode = os.getenv("HERMES_BACKGROUND_NOTIFICATIONS", "")
         if not mode:
             try:
-                import yaml as _y
-                cfg_path = _hermes_home / "config.yaml"
-                if cfg_path.exists():
-                    with open(cfg_path, encoding="utf-8") as _f:
-                        cfg = _y.safe_load(_f) or {}
-                    raw = cfg.get("display", {}).get("background_process_notifications")
-                    if raw is False:
-                        mode = "off"
-                    elif raw not in (None, ""):
-                        mode = str(raw)
+                cfg = _get_gateway_config_data()
+                raw = cfg.get("display", {}).get("background_process_notifications")
+                if raw is False:
+                    mode = "off"
+                elif raw not in (None, ""):
+                    mode = str(raw)
             except Exception:
                 pass
         mode = (mode or "all").strip().lower()
@@ -778,12 +790,8 @@ class GatewayRunner:
     def _load_provider_routing() -> dict:
         """Load OpenRouter provider routing preferences from config.yaml."""
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                return cfg.get("provider_routing", {}) or {}
+            cfg = _get_gateway_config_data()
+            return cfg.get("provider_routing", {}) or {}
         except Exception:
             pass
         return {}
@@ -796,14 +804,10 @@ class GatewayRunner:
         not configured / both fields empty.
         """
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                fb = cfg.get("fallback_model", {}) or {}
-                if fb.get("provider") and fb.get("model"):
-                    return fb
+            cfg = _get_gateway_config_data()
+            fb = cfg.get("fallback_model", {}) or {}
+            if fb.get("provider") and fb.get("model"):
+                return fb
         except Exception:
             pass
         return None
@@ -812,12 +816,8 @@ class GatewayRunner:
     def _load_smart_model_routing() -> dict:
         """Load optional smart cheap-vs-strong model routing config."""
         try:
-            import yaml as _y
-            cfg_path = _hermes_home / "config.yaml"
-            if cfg_path.exists():
-                with open(cfg_path, encoding="utf-8") as _f:
-                    cfg = _y.safe_load(_f) or {}
-                return cfg.get("smart_model_routing", {}) or {}
+            cfg = _get_gateway_config_data()
+            return cfg.get("smart_model_routing", {}) or {}
         except Exception:
             pass
         return {}
@@ -1488,8 +1488,7 @@ class GatewayRunner:
         # Read privacy.redact_pii from config (re-read per message)
         _redact_pii = False
         try:
-            with open(_config_path, encoding="utf-8") as _pf:
-                _pcfg = yaml.safe_load(_pf) or {}
+            _pcfg = _get_gateway_config_data()
             _redact_pii = bool((_pcfg.get("privacy") or {}).get("redact_pii", False))
         except Exception:
             pass
@@ -1543,27 +1542,23 @@ class GatewayRunner:
             _hyg_threshold_pct = 0.85
             _hyg_compression_enabled = True
             try:
-                _hyg_cfg_path = _hermes_home / "config.yaml"
-                if _hyg_cfg_path.exists():
-                    import yaml as _hyg_yaml
-                    with open(_hyg_cfg_path, encoding="utf-8") as _hyg_f:
-                        _hyg_data = _hyg_yaml.safe_load(_hyg_f) or {}
+                _hyg_data = _get_gateway_config_data()
 
-                    # Resolve model name (same logic as run_sync)
-                    _model_cfg = _hyg_data.get("model", {})
-                    if isinstance(_model_cfg, str):
-                        _hyg_model = _model_cfg
-                    elif isinstance(_model_cfg, dict):
-                        _hyg_model = _model_cfg.get("default", _hyg_model)
+                # Resolve model name (same logic as run_sync)
+                _model_cfg = _hyg_data.get("model", {})
+                if isinstance(_model_cfg, str):
+                    _hyg_model = _model_cfg
+                elif isinstance(_model_cfg, dict):
+                    _hyg_model = _model_cfg.get("default", _hyg_model)
 
-                    # Read compression settings — only use enabled flag.
-                    # The threshold is intentionally separate from the agent's
-                    # compression.threshold (hygiene runs higher).
-                    _comp_cfg = _hyg_data.get("compression", {})
-                    if isinstance(_comp_cfg, dict):
-                        _hyg_compression_enabled = str(
-                            _comp_cfg.get("enabled", True)
-                        ).lower() in ("true", "1", "yes")
+                # Read compression settings — only use enabled flag.
+                # The threshold is intentionally separate from the agent's
+                # compression.threshold (hygiene runs higher).
+                _comp_cfg = _hyg_data.get("compression", {})
+                if isinstance(_comp_cfg, dict):
+                    _hyg_compression_enabled = str(
+                        _comp_cfg.get("enabled", True)
+                    ).lower() in ("true", "1", "yes")
             except Exception:
                 pass
 
@@ -2147,15 +2142,13 @@ class GatewayRunner:
         current = os.getenv("HERMES_MODEL") or "anthropic/claude-opus-4.6"
         current_provider = "openrouter"
         try:
-            if config_path.exists():
-                with open(config_path, encoding="utf-8") as f:
-                    cfg = yaml.safe_load(f) or {}
-                model_cfg = cfg.get("model", {})
-                if isinstance(model_cfg, str):
-                    current = model_cfg
-                elif isinstance(model_cfg, dict):
-                    current = model_cfg.get("default", current)
-                    current_provider = model_cfg.get("provider", current_provider)
+            cfg = _get_gateway_config_data()
+            model_cfg = cfg.get("model", {})
+            if isinstance(model_cfg, str):
+                current = model_cfg
+            elif isinstance(model_cfg, dict):
+                current = model_cfg.get("default", current)
+                current_provider = model_cfg.get("provider", current_provider)
         except Exception:
             pass
 
@@ -2243,10 +2236,7 @@ class GatewayRunner:
         # Persist to config only if validation approves
         if validation.get("persist"):
             try:
-                user_config = {}
-                if config_path.exists():
-                    with open(config_path, encoding="utf-8") as f:
-                        user_config = yaml.safe_load(f) or {}
+                user_config = _get_gateway_config_data()
                 if "model" not in user_config or not isinstance(user_config["model"], dict):
                     user_config["model"] = {}
                 user_config["model"]["default"] = new_model
@@ -2286,14 +2276,11 @@ class GatewayRunner:
 
         # Resolve current provider from config
         current_provider = "openrouter"
-        config_path = _hermes_home / 'config.yaml'
         try:
-            if config_path.exists():
-                with open(config_path, encoding="utf-8") as f:
-                    cfg = yaml.safe_load(f) or {}
-                model_cfg = cfg.get("model", {})
-                if isinstance(model_cfg, dict):
-                    current_provider = model_cfg.get("provider", current_provider)
+            cfg = _get_gateway_config_data()
+            model_cfg = cfg.get("model", {})
+            if isinstance(model_cfg, dict):
+                current_provider = model_cfg.get("provider", current_provider)
         except Exception:
             pass
 
@@ -2337,13 +2324,8 @@ class GatewayRunner:
         config_path = _hermes_home / 'config.yaml'
 
         try:
-            if config_path.exists():
-                with open(config_path, 'r', encoding="utf-8") as f:
-                    config = yaml.safe_load(f) or {}
-                personalities = config.get("agent", {}).get("personalities", {})
-            else:
-                config = {}
-                personalities = {}
+            config = _get_gateway_config_data()
+            personalities = config.get("agent", {}).get("personalities", {})
         except Exception:
             config = {}
             personalities = {}
@@ -2477,11 +2459,7 @@ class GatewayRunner:
         # Save to config.yaml
         try:
             import yaml
-            config_path = _hermes_home / 'config.yaml'
-            user_config = {}
-            if config_path.exists():
-                with open(config_path, encoding="utf-8") as f:
-                    user_config = yaml.safe_load(f) or {}
+            user_config = _get_gateway_config_data()
             user_config[env_key] = chat_id
             with open(config_path, 'w', encoding="utf-8") as f:
                 yaml.dump(user_config, f, default_flow_style=False)
@@ -2831,14 +2809,10 @@ class GatewayRunner:
         # Read checkpoint config from config.yaml
         cp_cfg = {}
         try:
-            import yaml as _y
-            _cfg_path = _hermes_home / "config.yaml"
-            if _cfg_path.exists():
-                with open(_cfg_path, encoding="utf-8") as _f:
-                    _data = _y.safe_load(_f) or {}
-                cp_cfg = _data.get("checkpoints", {})
-                if isinstance(cp_cfg, bool):
-                    cp_cfg = {"enabled": cp_cfg}
+            _data = _get_gateway_config_data()
+            cp_cfg = _data.get("checkpoints", {})
+            if isinstance(cp_cfg, bool):
+                cp_cfg = {"enabled": cp_cfg}
         except Exception:
             pass
 
@@ -2949,12 +2923,8 @@ class GatewayRunner:
             }
             platform_toolsets_config = {}
             try:
-                config_path = _hermes_home / 'config.yaml'
-                if config_path.exists():
-                    import yaml
-                    with open(config_path, 'r', encoding="utf-8") as f:
-                        user_config = yaml.safe_load(f) or {}
-                    platform_toolsets_config = user_config.get("platform_toolsets", {})
+                user_config = _get_gateway_config_data()
+                platform_toolsets_config = user_config.get("platform_toolsets", {})
             except Exception:
                 pass
 
@@ -3096,10 +3066,7 @@ class GatewayRunner:
         def _save_config_key(key_path: str, value):
             """Save a dot-separated key to config.yaml."""
             try:
-                user_config = {}
-                if config_path.exists():
-                    with open(config_path, encoding="utf-8") as f:
-                        user_config = yaml.safe_load(f) or {}
+                user_config = _get_gateway_config_data()
                 keys = key_path.split(".")
                 current = user_config
                 for k in keys[:-1]:
@@ -3966,12 +3933,8 @@ class GatewayRunner:
         # Try to load platform_toolsets from config
         platform_toolsets_config = {}
         try:
-            config_path = _hermes_home / 'config.yaml'
-            if config_path.exists():
-                import yaml
-                with open(config_path, 'r', encoding="utf-8") as f:
-                    user_config = yaml.safe_load(f) or {}
-                platform_toolsets_config = user_config.get("platform_toolsets", {})
+            user_config = _get_gateway_config_data()
+            platform_toolsets_config = user_config.get("platform_toolsets", {})
         except Exception as e:
             logger.debug("Could not load platform_toolsets config: %s", e)
 
@@ -3999,12 +3962,8 @@ class GatewayRunner:
         # Falls back to env vars for backward compatibility
         _progress_cfg = {}
         try:
-            _tp_cfg_path = _hermes_home / "config.yaml"
-            if _tp_cfg_path.exists():
-                import yaml as _tp_yaml
-                with open(_tp_cfg_path, encoding="utf-8") as _tp_f:
-                    _tp_data = _tp_yaml.safe_load(_tp_f) or {}
-                _progress_cfg = _tp_data.get("display", {})
+            _tp_data = _get_gateway_config_data()
+            _progress_cfg = _tp_data.get("display", {})
         except Exception:
             pass
         progress_mode = (
