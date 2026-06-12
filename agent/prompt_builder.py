@@ -4,6 +4,7 @@ All functions are stateless. AIAgent._build_system_prompt() calls these to
 assemble pieces, then combines them with memory and ephemeral prompts.
 """
 
+import importlib.util
 import logging
 import os
 import re
@@ -172,20 +173,42 @@ CONTEXT_TRUNCATE_TAIL_RATIO = 0.2
 # Skills index
 # =========================================================================
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
-    """Read a SKILL.md once and return platform compatibility, frontmatter, and description.
-
-    Returns (is_compatible, frontmatter, description). On any error, returns
-    (True, {}, "") to err on the side of showing the skill.
-    """
+def _get_skills_tool():
+    """Helper to import tools.skills_tool without triggering tools/__init__.py side-effects."""
+    import sys
+    if "tools.skills_tool" in sys.modules:
+        return sys.modules["tools.skills_tool"]
+    spec = importlib.util.find_spec("tools.skills_tool")
+    if spec is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    # Add to sys.modules BEFORE exec_module to support nested imports if any,
+    # and to ensure tests can find it.
+    sys.modules["tools.skills_tool"] = module
     try:
-        from tools.skills_tool import _parse_frontmatter, skill_matches_platform
+        spec.loader.exec_module(module)
+    except Exception:
+        del sys.modules["tools.skills_tool"]
+        return None
+    return module
+
+
+def _load_skill_data(skill_file: Path, log_prefix: str = "Failed to load skill data from") -> tuple[bool, dict, str, dict]:
+    """Read a SKILL.md once and return compatibility, frontmatter, description, and conditions."""
+    try:
+        skills_tool = _get_skills_tool()
+        if not skills_tool:
+            return True, {}, "", {}
+        _parse_frontmatter = skills_tool._parse_frontmatter
+        skill_matches_platform = skills_tool.skill_matches_platform
 
         raw = skill_file.read_text(encoding="utf-8")[:2000]
         frontmatter, _ = _parse_frontmatter(raw)
+        if not frontmatter:
+            return True, {}, "", {}
 
         if not skill_matches_platform(frontmatter):
-            return False, {}, ""
+            return False, frontmatter, "", {}
 
         desc = ""
         raw_desc = frontmatter.get("description", "")
@@ -194,28 +217,34 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
             if len(desc) > 60:
                 desc = desc[:57] + "..."
 
-        return True, frontmatter, desc
-    except Exception as e:
-        logger.debug("Failed to parse skill file %s: %s", skill_file, e)
-        return True, {}, ""
-
-
-def _read_skill_conditions(skill_file: Path) -> dict:
-    """Extract conditional activation fields from SKILL.md frontmatter."""
-    try:
-        from tools.skills_tool import _parse_frontmatter
-        raw = skill_file.read_text(encoding="utf-8")[:2000]
-        frontmatter, _ = _parse_frontmatter(raw)
         hermes = frontmatter.get("metadata", {}).get("hermes", {})
-        return {
+        conditions = {
             "fallback_for_toolsets": hermes.get("fallback_for_toolsets", []),
             "requires_toolsets": hermes.get("requires_toolsets", []),
             "fallback_for_tools": hermes.get("fallback_for_tools", []),
             "requires_tools": hermes.get("requires_tools", []),
         }
+
+        return True, frontmatter, desc, conditions
     except Exception as e:
-        logger.debug("Failed to read skill conditions from %s: %s", skill_file, e)
-        return {}
+        logger.debug("%s %s: %s", log_prefix, skill_file, e)
+        return True, {}, "", {}
+
+
+def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
+    """Read a SKILL.md once and return platform compatibility, frontmatter, and description.
+
+    Returns (is_compatible, frontmatter, description). On any error, returns
+    (True, {}, "") to err on the side of showing the skill.
+    """
+    is_compat, frontmatter, desc, _ = _load_skill_data(skill_file, log_prefix="Failed to parse skill file")
+    return is_compat, frontmatter, desc
+
+
+def _read_skill_conditions(skill_file: Path) -> dict:
+    """Extract conditional activation fields from SKILL.md frontmatter."""
+    _, _, _, conditions = _load_skill_data(skill_file, log_prefix="Failed to read skill conditions from")
+    return conditions
 
 
 def _skill_should_show(
@@ -272,11 +301,10 @@ def build_skills_system_prompt(
     # -> category "mlops/training", skill "axolotl"
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     for skill_file in skills_dir.rglob("SKILL.md"):
-        is_compatible, _, desc = _parse_skill_file(skill_file)
+        is_compatible, _, desc, conditions = _load_skill_data(skill_file)
         if not is_compatible:
             continue
         # Skip skills whose conditional activation rules exclude them
-        conditions = _read_skill_conditions(skill_file)
         if not _skill_should_show(conditions, available_tools, available_toolsets):
             continue
         rel_path = skill_file.relative_to(skills_dir)
@@ -300,15 +328,25 @@ def build_skills_system_prompt(
     # Read category-level descriptions from DESCRIPTION.md
     # Checks both the exact category path and parent directories
     category_descriptions = {}
+    skills_tool = _get_skills_tool()
+    _parse_frontmatter = getattr(skills_tool, "_parse_frontmatter", None)
     for category in skills_by_category:
         cat_path = Path(category)
         desc_file = skills_dir / cat_path / "DESCRIPTION.md"
-        if desc_file.exists():
+        if desc_file.exists() and _parse_frontmatter:
             try:
-                content = desc_file.read_text(encoding="utf-8")
-                match = re.search(r"^---\s*\n.*?description:\s*(.+?)\s*\n.*?^---", content, re.MULTILINE | re.DOTALL)
-                if match:
-                    category_descriptions[category] = match.group(1).strip()
+                content = desc_file.read_text(encoding="utf-8")[:2000]
+                frontmatter, body = _parse_frontmatter(content)
+                desc = frontmatter.get("description", "")
+                if not desc:
+                    # Fallback to first non-header line
+                    for line in body.strip().split("\n"):
+                        line = line.strip()
+                        if line and not line.startswith("#"):
+                            desc = line
+                            break
+                if desc:
+                    category_descriptions[category] = str(desc).strip()
             except Exception as e:
                 logger.debug("Could not read skill description %s: %s", desc_file, e)
 
