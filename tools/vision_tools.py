@@ -238,6 +238,13 @@ async def vision_analyze_tool(
         if is_interrupted():
             return json.dumps({"success": False, "error": "Interrupted"})
 
+        # Unified Path Access Control check — must happen BEFORE existence checks
+        # to prevent information leakage.
+        from tools.file_operations import is_path_denied
+        if is_path_denied(image_url):
+            error_msg = f"Access denied: '{image_url}' is a protected system/credential file."
+            return json.dumps({"success": False, "error": error_msg, "analysis": error_msg})
+
         logger.info("Analyzing image: %s", image_url[:60])
         logger.info("User prompt: %s", user_prompt[:100])
         
