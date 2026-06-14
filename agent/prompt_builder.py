@@ -200,19 +200,24 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
         return True, {}, ""
 
 
+def _get_skill_conditions(frontmatter: dict) -> dict:
+    """Extract conditional activation fields from SKILL.md frontmatter."""
+    hermes = frontmatter.get("metadata", {}).get("hermes", {})
+    return {
+        "fallback_for_toolsets": hermes.get("fallback_for_toolsets", []),
+        "requires_toolsets": hermes.get("requires_toolsets", []),
+        "fallback_for_tools": hermes.get("fallback_for_tools", []),
+        "requires_tools": hermes.get("requires_tools", []),
+    }
+
+
 def _read_skill_conditions(skill_file: Path) -> dict:
     """Extract conditional activation fields from SKILL.md frontmatter."""
     try:
         from tools.skills_tool import _parse_frontmatter
         raw = skill_file.read_text(encoding="utf-8")[:2000]
         frontmatter, _ = _parse_frontmatter(raw)
-        hermes = frontmatter.get("metadata", {}).get("hermes", {})
-        return {
-            "fallback_for_toolsets": hermes.get("fallback_for_toolsets", []),
-            "requires_toolsets": hermes.get("requires_toolsets", []),
-            "fallback_for_tools": hermes.get("fallback_for_tools", []),
-            "requires_tools": hermes.get("requires_tools", []),
-        }
+        return _get_skill_conditions(frontmatter)
     except Exception as e:
         logger.debug("Failed to read skill conditions from %s: %s", skill_file, e)
         return {}
@@ -272,11 +277,11 @@ def build_skills_system_prompt(
     # -> category "mlops/training", skill "axolotl"
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     for skill_file in skills_dir.rglob("SKILL.md"):
-        is_compatible, _, desc = _parse_skill_file(skill_file)
+        is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
         if not is_compatible:
             continue
         # Skip skills whose conditional activation rules exclude them
-        conditions = _read_skill_conditions(skill_file)
+        conditions = _get_skill_conditions(frontmatter)
         if not _skill_should_show(conditions, available_tools, available_toolsets):
             continue
         rel_path = skill_file.relative_to(skills_dir)
@@ -300,15 +305,17 @@ def build_skills_system_prompt(
     # Read category-level descriptions from DESCRIPTION.md
     # Checks both the exact category path and parent directories
     category_descriptions = {}
+    from tools.skills_tool import _parse_frontmatter
     for category in skills_by_category:
         cat_path = Path(category)
         desc_file = skills_dir / cat_path / "DESCRIPTION.md"
         if desc_file.exists():
             try:
-                content = desc_file.read_text(encoding="utf-8")
-                match = re.search(r"^---\s*\n.*?description:\s*(.+?)\s*\n.*?^---", content, re.MULTILINE | re.DOTALL)
-                if match:
-                    category_descriptions[category] = match.group(1).strip()
+                content = desc_file.read_text(encoding="utf-8")[:2000]
+                frontmatter, _ = _parse_frontmatter(content)
+                desc = frontmatter.get("description", "")
+                if desc:
+                    category_descriptions[category] = str(desc).strip()
             except Exception as e:
                 logger.debug("Could not read skill description %s: %s", desc_file, e)
 

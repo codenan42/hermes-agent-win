@@ -439,7 +439,12 @@ def _parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
             body = content[end_match.end() + 3 :]
 
             try:
-                parsed = yaml.safe_load(yaml_content)
+                # Use CSafeLoader if available for much faster parsing
+                if hasattr(yaml, "CSafeLoader"):
+                    parsed = yaml.load(yaml_content, Loader=yaml.CSafeLoader)
+                else:
+                    parsed = yaml.safe_load(yaml_content)
+
                 if isinstance(parsed, dict):
                     frontmatter = parsed
                 # yaml.safe_load returns None for empty frontmatter
