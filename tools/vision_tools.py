@@ -238,6 +238,15 @@ async def vision_analyze_tool(
         if is_interrupted():
             return json.dumps({"success": False, "error": "Interrupted"})
 
+        # Security: block access to sensitive paths
+        from tools.file_operations import is_path_denied
+        if is_path_denied(image_url):
+            return json.dumps({
+                "success": False,
+                "error": f"Access denied: '{image_url}' is a protected system/credential file.",
+                "analysis": f"Access to '{image_url}' was denied for security reasons."
+            }, indent=2, ensure_ascii=False)
+
         logger.info("Analyzing image: %s", image_url[:60])
         logger.info("User prompt: %s", user_prompt[:100])
         
