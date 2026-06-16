@@ -28,7 +28,6 @@ Usage:
     )
 """
 
-import asyncio
 import base64
 import json
 import logging
@@ -88,7 +87,7 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
         Exception: If download fails after all retries
     """
     import asyncio
-    
+
     # Create parent directories if they don't exist
     destination.parent.mkdir(parents=True, exist_ok=True)
     
@@ -243,6 +242,16 @@ async def vision_analyze_tool(
         
         # Determine if this is a local file path or a remote URL
         local_path = Path(image_url)
+
+        # Security: block access to sensitive paths before checking existence
+        from tools.file_operations import is_path_denied
+        if is_path_denied(image_url):
+            return json.dumps({
+                "success": False,
+                "error": f"Access denied: '{image_url}' is a protected system/credential file.",
+                "analysis": "Access to this file is restricted for security reasons."
+            }, indent=2, ensure_ascii=False)
+
         if local_path.is_file():
             # Local file path (e.g. from platform image cache) -- skip download
             logger.info("Using local image file: %s", image_url)
