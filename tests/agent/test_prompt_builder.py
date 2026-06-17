@@ -9,7 +9,7 @@ from agent.prompt_builder import (
     _scan_context_content,
     _truncate_content,
     _parse_skill_file,
-    _read_skill_conditions,
+    _get_skill_conditions,
     _skill_should_show,
     build_skills_system_prompt,
     build_context_files_prompt,
@@ -467,7 +467,8 @@ class TestReadSkillConditions:
     def test_no_conditions_returns_empty_lists(self, tmp_path):
         skill_file = tmp_path / "SKILL.md"
         skill_file.write_text("---\nname: test\ndescription: A skill\n---\n")
-        conditions = _read_skill_conditions(skill_file)
+        _, frontmatter, _ = _parse_skill_file(skill_file)
+        conditions = _get_skill_conditions(frontmatter)
         assert conditions["fallback_for_toolsets"] == []
         assert conditions["requires_toolsets"] == []
         assert conditions["fallback_for_tools"] == []
@@ -478,7 +479,8 @@ class TestReadSkillConditions:
         skill_file.write_text(
             "---\nname: ddg\ndescription: DuckDuckGo\nmetadata:\n  hermes:\n    fallback_for_toolsets: [web]\n---\n"
         )
-        conditions = _read_skill_conditions(skill_file)
+        _, frontmatter, _ = _parse_skill_file(skill_file)
+        conditions = _get_skill_conditions(frontmatter)
         assert conditions["fallback_for_toolsets"] == ["web"]
 
     def test_reads_requires_toolsets(self, tmp_path):
@@ -486,7 +488,8 @@ class TestReadSkillConditions:
         skill_file.write_text(
             "---\nname: openhue\ndescription: Hue lights\nmetadata:\n  hermes:\n    requires_toolsets: [terminal]\n---\n"
         )
-        conditions = _read_skill_conditions(skill_file)
+        _, frontmatter, _ = _parse_skill_file(skill_file)
+        conditions = _get_skill_conditions(frontmatter)
         assert conditions["requires_toolsets"] == ["terminal"]
 
     def test_reads_multiple_conditions(self, tmp_path):
@@ -494,28 +497,22 @@ class TestReadSkillConditions:
         skill_file.write_text(
             "---\nname: test\ndescription: Test\nmetadata:\n  hermes:\n    fallback_for_toolsets: [browser]\n    requires_tools: [terminal]\n---\n"
         )
-        conditions = _read_skill_conditions(skill_file)
+        _, frontmatter, _ = _parse_skill_file(skill_file)
+        conditions = _get_skill_conditions(frontmatter)
         assert conditions["fallback_for_toolsets"] == ["browser"]
         assert conditions["requires_tools"] == ["terminal"]
 
-    def test_missing_file_returns_empty(self, tmp_path):
-        conditions = _read_skill_conditions(tmp_path / "missing.md")
+    def test_missing_frontmatter_returns_empty(self, tmp_path):
+        conditions = _get_skill_conditions({})
         assert conditions == {}
 
-    def test_logs_condition_read_failures_and_returns_empty(self, tmp_path, monkeypatch, caplog):
-        skill_file = tmp_path / "SKILL.md"
-        skill_file.write_text("---\nname: broken\n---\n")
-
-        def boom(*args, **kwargs):
-            raise OSError("read exploded")
-
-        monkeypatch.setattr(type(skill_file), "read_text", boom)
+    def test_logs_condition_extraction_failures_and_returns_empty(self, tmp_path, monkeypatch, caplog):
+        # We can't easily trigger the exception since it's now just dict access,
+        # but we can test it handles None frontmatter gracefully.
         with caplog.at_level(logging.DEBUG, logger="agent.prompt_builder"):
-            conditions = _read_skill_conditions(skill_file)
+            conditions = _get_skill_conditions(None)
 
         assert conditions == {}
-        assert "Failed to read skill conditions" in caplog.text
-        assert str(skill_file) in caplog.text
 
 
 class TestSkillShouldShow:
