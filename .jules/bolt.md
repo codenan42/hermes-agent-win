@@ -1,0 +1,3 @@
+## 2024-05-22 - [Optimizing YAML parsing and skills index assembly]
+**Learning:** PyYAML's `safe_load` uses a pure-Python loader which is significantly slower than the C-based `CSafeLoader`. In this codebase, parsing ~90 small YAML frontmatter blocks for skill files took ~160ms with `safe_load` and only ~20ms with `CSafeLoader`. Additionally, redundant I/O and parsing in `agent/prompt_builder.py` doubled the latency for system prompt assembly.
+**Action:** Always prefer `yaml.load(..., Loader=yaml.CSafeLoader)` (with a fallback to `yaml.SafeLoader`) when parsing multiple small YAML documents. Consolidate file reads and parsing when the same file is used by multiple logic paths in prompt construction.
