@@ -242,6 +242,10 @@ def _get_provider(stt_config: dict) -> str:
 
 def _validate_audio_file(file_path: str) -> Optional[Dict[str, Any]]:
     """Validate the audio file.  Returns an error dict or None if OK."""
+    from tools.file_operations import is_path_denied
+    if is_path_denied(file_path):
+        return {"success": False, "transcript": "", "error": f"Access denied: {file_path}"}
+
     audio_path = Path(file_path)
 
     if not audio_path.exists():
