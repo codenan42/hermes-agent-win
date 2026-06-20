@@ -76,6 +76,13 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 
 import yaml
+# Use CSafeLoader for significant performance boost when parsing large numbers
+# of skill files during prompt construction. Fall back to SafeLoader if the
+# C extension is not available.
+try:
+    from yaml import CSafeLoader as SafeLoader
+except ImportError:
+    from yaml import SafeLoader
 from hermes_cli.config import load_env, _ENV_VAR_NAME_RE
 from tools.registry import registry
 
@@ -439,10 +446,12 @@ def _parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
             body = content[end_match.end() + 3 :]
 
             try:
-                parsed = yaml.safe_load(yaml_content)
+                # benchmark_optimized.py: parsing 91 skill frontmatters dropped
+                # from ~137ms (SafeLoader) to ~17ms (CSafeLoader) — ~8x speedup.
+                parsed = yaml.load(yaml_content, Loader=SafeLoader)
                 if isinstance(parsed, dict):
                     frontmatter = parsed
-                # yaml.safe_load returns None for empty frontmatter
+                # yaml.load returns None for empty frontmatter
             except yaml.YAMLError:
                 # Fallback: simple key:value parsing for malformed YAML
                 for line in yaml_content.strip().split("\n"):
