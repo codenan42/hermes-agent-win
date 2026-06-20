@@ -240,6 +240,15 @@ async def vision_analyze_tool(
 
         logger.info("Analyzing image: %s", image_url[:60])
         logger.info("User prompt: %s", user_prompt[:100])
+
+        # Security check: prevent leaking sensitive file contents via vision
+        from tools.file_operations import is_path_denied
+        if is_path_denied(image_url):
+            return json.dumps({
+                "success": False,
+                "error": f"Access denied to {image_url}",
+                "analysis": f"Access to '{image_url}' is restricted for security reasons."
+            }, indent=2, ensure_ascii=False)
         
         # Determine if this is a local file path or a remote URL
         local_path = Path(image_url)

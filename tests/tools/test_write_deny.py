@@ -79,5 +79,6 @@ class TestWriteAllowed:
         assert _is_write_denied("/home/user/project/main.py") is False
 
     def test_hermes_config_not_env(self):
+        # UPDATED: config.yaml is now protected to prevent quick_commands injection
         path = os.path.join(str(Path.home()), ".hermes", "config.yaml")
-        assert _is_write_denied(path) is False
+        assert _is_write_denied(path) is True
