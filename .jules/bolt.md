@@ -1,0 +1,3 @@
+## 2025-05-15 - Selective copying for message processing
+**Learning:** Using `copy.deepcopy` on large message histories (e.g., 2000+ messages) introduces significant latency (~6-8ms per call) because it recursively traverses the entire object tree. Since prompt caching only modifies a small subset of messages (max 4), selective shallow copying is much more efficient.
+**Action:** Replace `copy.deepcopy` with a shallow list copy and target message shallow copies when modifying message streams. Ensure `_apply_cache_marker` also shallow-copies nested structures (like `content` lists) to maintain immutability of the original input.

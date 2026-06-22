@@ -13,7 +13,11 @@ from typing import Any, Dict, List
 
 
 def _apply_cache_marker(msg: dict, cache_marker: dict) -> None:
-    """Add cache_control to a single message, handling all format variations."""
+    """Add cache_control to a single message, handling all format variations.
+
+    Assumes msg is a shallow copy and can be modified. If content is a list
+    or dict that needs modification, it must also be shallow copied.
+    """
     role = msg.get("role", "")
     content = msg.get("content")
 
@@ -26,15 +30,20 @@ def _apply_cache_marker(msg: dict, cache_marker: dict) -> None:
         return
 
     if isinstance(content, str):
+        # Safe to replace reference in shallow-copied msg
         msg["content"] = [
             {"type": "text", "text": content, "cache_control": cache_marker}
         ]
         return
 
     if isinstance(content, list) and content:
-        last = content[-1]
+        # Shallow copy list to avoid modifying original
+        msg["content"] = list(content)
+        last = msg["content"][-1]
         if isinstance(last, dict):
-            last["cache_control"] = cache_marker
+            # Shallow copy last content block to avoid modifying original
+            msg["content"][-1] = last.copy()
+            msg["content"][-1]["cache_control"] = cache_marker
 
 
 def apply_anthropic_cache_control(
@@ -46,25 +55,30 @@ def apply_anthropic_cache_control(
     Places up to 4 cache_control breakpoints: system prompt + last 3 non-system messages.
 
     Returns:
-        Deep copy of messages with cache_control breakpoints injected.
+        New list with shallow copies of only the messages receiving cache_control.
     """
-    messages = copy.deepcopy(api_messages)
-    if not messages:
-        return messages
+    if not api_messages:
+        return api_messages
+
+    # Shallow copy the list
+    messages = list(api_messages)
 
     marker = {"type": "ephemeral"}
     if cache_ttl == "1h":
         marker["ttl"] = "1h"
 
-    breakpoints_used = 0
-
+    # Identify which indices need breakpoints
+    target_indices = []
     if messages[0].get("role") == "system":
-        _apply_cache_marker(messages[0], marker)
-        breakpoints_used += 1
+        target_indices.append(0)
 
-    remaining = 4 - breakpoints_used
+    remaining = 4 - len(target_indices)
     non_sys = [i for i in range(len(messages)) if messages[i].get("role") != "system"]
-    for idx in non_sys[-remaining:]:
+    target_indices.extend(non_sys[-remaining:])
+
+    # Selective shallow copy only the messages that will be modified
+    for idx in target_indices:
+        messages[idx] = messages[idx].copy()
         _apply_cache_marker(messages[idx], marker)
 
     return messages
