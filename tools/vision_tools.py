@@ -243,6 +243,18 @@ async def vision_analyze_tool(
         
         # Determine if this is a local file path or a remote URL
         local_path = Path(image_url)
+
+        # Security check for local paths (blocked before existence check to prevent leakage)
+        if not image_url.startswith(("http://", "https://")):
+            from tools.file_operations import is_path_denied
+            if is_path_denied(image_url):
+                logger.warning("Blocked vision analysis of protected path: %s", image_url)
+                return json.dumps({
+                    "success": False,
+                    "error": f"Access denied: '{image_url}' is a protected system/credential file.",
+                    "analysis": f"Access to {image_url} was denied for security reasons."
+                }, indent=2, ensure_ascii=False)
+
         if local_path.is_file():
             # Local file path (e.g. from platform image cache) -- skip download
             logger.info("Using local image file: %s", image_url)
