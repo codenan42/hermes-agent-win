@@ -183,6 +183,7 @@ async def vision_analyze_tool(
     user_prompt: str,
     model: str = None,
 ) -> str:
+    from tools.file_operations import is_path_denied
     """
     Analyze an image from a URL or local file path using vision AI.
     
@@ -244,6 +245,10 @@ async def vision_analyze_tool(
         # Determine if this is a local file path or a remote URL
         local_path = Path(image_url)
         if local_path.is_file():
+            # Block access to sensitive paths
+            if is_path_denied(image_url):
+                raise PermissionError(f"Access denied: '{image_url}' is a protected system/credential file.")
+
             # Local file path (e.g. from platform image cache) -- skip download
             logger.info("Using local image file: %s", image_url)
             temp_image_path = local_path
