@@ -420,7 +420,7 @@ def _parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
     """
     Parse YAML frontmatter from markdown content.
 
-    Uses yaml.safe_load for full YAML support (nested metadata, lists, etc.)
+    Uses yaml.CSafeLoader (if available) or yaml.safe_load for full YAML support
     with a fallback to simple key:value splitting for robustness.
 
     Args:
@@ -439,10 +439,12 @@ def _parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
             body = content[end_match.end() + 3 :]
 
             try:
-                parsed = yaml.safe_load(yaml_content)
+                # Use C-based loader if available for much better performance
+                loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                parsed = yaml.load(yaml_content, Loader=loader)
                 if isinstance(parsed, dict):
                     frontmatter = parsed
-                # yaml.safe_load returns None for empty frontmatter
+                # yaml.load returns None for empty frontmatter
             except yaml.YAMLError:
                 # Fallback: simple key:value parsing for malformed YAML
                 for line in yaml_content.strip().split("\n"):
