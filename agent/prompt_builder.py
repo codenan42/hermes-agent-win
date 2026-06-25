@@ -172,20 +172,50 @@ CONTEXT_TRUNCATE_TAIL_RATIO = 0.2
 # Skills index
 # =========================================================================
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
-    """Read a SKILL.md once and return platform compatibility, frontmatter, and description.
+def _load_skill_data(skill_file: Path) -> tuple[bool, dict, str, dict]:
+    """Read a SKILL.md once and return compatibility, frontmatter, description, and conditions.
 
-    Returns (is_compatible, frontmatter, description). On any error, returns
-    (True, {}, "") to err on the side of showing the skill.
+    Returns (is_compatible, frontmatter, description, conditions). On any error, returns
+    (True, {}, "", {}) to err on the side of showing the skill.
     """
     try:
-        from tools.skills_tool import _parse_frontmatter, skill_matches_platform
+        try:
+            from tools.skills_tool import _parse_frontmatter, skill_matches_platform
+        except ImportError:
+            # Localize imports to allow build_skills_system_prompt to work without all tools deps
+            def _parse_frontmatter(content):
+                import yaml
+                import re
+                frontmatter = {}
+                body = content
+                if content.startswith("---"):
+                    end_match = re.search(r"\n---\s*\n", content[3:])
+                    if end_match:
+                        yaml_content = content[3 : end_match.start() + 3]
+                        body = content[end_match.end() + 3 :]
+                        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                        parsed = yaml.load(yaml_content, Loader=loader)
+                        if isinstance(parsed, dict):
+                            frontmatter = parsed
+                return frontmatter, body
+
+            def skill_matches_platform(frontmatter):
+                import sys
+                platforms = frontmatter.get("platforms")
+                if not platforms: return True
+                if not isinstance(platforms, list): platforms = [platforms]
+                current = sys.platform
+                pmap = {"macos": "darwin", "linux": "linux", "windows": "win32"}
+                for p in platforms:
+                    mapped = pmap.get(str(p).lower().strip(), str(p).lower().strip())
+                    if current.startswith(mapped): return True
+                return False
 
         raw = skill_file.read_text(encoding="utf-8")[:2000]
         frontmatter, _ = _parse_frontmatter(raw)
 
         if not skill_matches_platform(frontmatter):
-            return False, {}, ""
+            return False, frontmatter, "", {}
 
         desc = ""
         raw_desc = frontmatter.get("description", "")
@@ -194,28 +224,18 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
             if len(desc) > 60:
                 desc = desc[:57] + "..."
 
-        return True, frontmatter, desc
-    except Exception as e:
-        logger.debug("Failed to parse skill file %s: %s", skill_file, e)
-        return True, {}, ""
-
-
-def _read_skill_conditions(skill_file: Path) -> dict:
-    """Extract conditional activation fields from SKILL.md frontmatter."""
-    try:
-        from tools.skills_tool import _parse_frontmatter
-        raw = skill_file.read_text(encoding="utf-8")[:2000]
-        frontmatter, _ = _parse_frontmatter(raw)
         hermes = frontmatter.get("metadata", {}).get("hermes", {})
-        return {
+        conditions = {
             "fallback_for_toolsets": hermes.get("fallback_for_toolsets", []),
             "requires_toolsets": hermes.get("requires_toolsets", []),
             "fallback_for_tools": hermes.get("fallback_for_tools", []),
             "requires_tools": hermes.get("requires_tools", []),
         }
+
+        return True, frontmatter, desc, conditions
     except Exception as e:
-        logger.debug("Failed to read skill conditions from %s: %s", skill_file, e)
-        return {}
+        logger.debug("Failed to load skill data from %s: %s", skill_file, e)
+        return True, {}, "", {}
 
 
 def _skill_should_show(
@@ -272,11 +292,10 @@ def build_skills_system_prompt(
     # -> category "mlops/training", skill "axolotl"
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     for skill_file in skills_dir.rglob("SKILL.md"):
-        is_compatible, _, desc = _parse_skill_file(skill_file)
+        is_compatible, _, desc, conditions = _load_skill_data(skill_file)
         if not is_compatible:
             continue
         # Skip skills whose conditional activation rules exclude them
-        conditions = _read_skill_conditions(skill_file)
         if not _skill_should_show(conditions, available_tools, available_toolsets):
             continue
         rel_path = skill_file.relative_to(skills_dir)
