@@ -36,18 +36,20 @@ from pathlib import Path
 
 
 # ---------------------------------------------------------------------------
-# Write-path deny list — blocks writes to sensitive system/credential files
+# Unified Path Access Control — blocks access to sensitive system/credential files
 # ---------------------------------------------------------------------------
 
 _HOME = str(Path.home())
 
-WRITE_DENIED_PATHS = {
+PATH_DENIED_PATHS = {
     os.path.realpath(p) for p in [
         os.path.join(_HOME, ".ssh", "authorized_keys"),
         os.path.join(_HOME, ".ssh", "id_rsa"),
         os.path.join(_HOME, ".ssh", "id_ed25519"),
         os.path.join(_HOME, ".ssh", "config"),
         os.path.join(_HOME, ".hermes", ".env"),
+        os.path.join(_HOME, ".hermes", "config.yaml"),
+        os.path.join(_HOME, ".hermes", "config.yml"),
         os.path.join(_HOME, ".bashrc"),
         os.path.join(_HOME, ".zshrc"),
         os.path.join(_HOME, ".profile"),
@@ -63,7 +65,7 @@ WRITE_DENIED_PATHS = {
     ]
 }
 
-WRITE_DENIED_PREFIXES = [
+PATH_DENIED_PREFIXES = [
     os.path.realpath(p) + os.sep for p in [
         os.path.join(_HOME, ".ssh"),
         os.path.join(_HOME, ".aws"),
@@ -75,15 +77,19 @@ WRITE_DENIED_PREFIXES = [
 ]
 
 
-def _is_write_denied(path: str) -> bool:
-    """Return True if path is on the write deny list."""
-    resolved = os.path.realpath(os.path.expanduser(path))
-    if resolved in WRITE_DENIED_PATHS:
-        return True
-    for prefix in WRITE_DENIED_PREFIXES:
-        if resolved.startswith(prefix):
+def is_path_denied(path: str) -> bool:
+    """Return True if access to path is denied (read/write/search)."""
+    try:
+        resolved = os.path.realpath(os.path.expanduser(path))
+        if resolved in PATH_DENIED_PATHS:
             return True
-    return False
+        for prefix in PATH_DENIED_PREFIXES:
+            if resolved.startswith(prefix):
+                return True
+        return False
+    except Exception:
+        # Fail-closed: if path resolution fails, deny access
+        return True
 
 
 # =============================================================================
@@ -237,6 +243,26 @@ class FileOperations(ABC):
     @abstractmethod
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch."""
+        ...
+
+    @abstractmethod
+    def remove(self, path: str) -> bool:
+        """Remove a file."""
+        ...
+
+    @abstractmethod
+    def move(self, src: str, dest: str) -> bool:
+        """Move a file."""
+        ...
+
+    @abstractmethod
+    def copy(self, src: str, dest: str) -> bool:
+        """Copy a file."""
+        ...
+
+    @abstractmethod
+    def list_dir(self, path: str) -> List[str]:
+        """List directory contents."""
         ...
     
     @abstractmethod
@@ -407,9 +433,15 @@ class ShellFileOperations(FileOperations):
                 slash_idx = rest.find('/')
                 username = rest[:slash_idx] if slash_idx >= 0 else rest
                 if username and re.fullmatch(r'[a-zA-Z0-9._-]+', username):
-                    expand_result = self._exec(f"echo {path}")
+                    # Only expand the ~username part to avoid command injection
+                    # via the rest of the path.
+                    prefix = f"~{username}"
+                    expand_result = self._exec(f"echo {prefix}")
                     if expand_result.exit_code == 0 and expand_result.stdout.strip():
-                        return expand_result.stdout.strip()
+                        expanded_prefix = expand_result.stdout.strip()
+                        # Append the rest of the path literally
+                        remainder = path[len(prefix):]
+                        return expanded_prefix + remainder
         
         return path
     
@@ -447,7 +479,11 @@ class ShellFileOperations(FileOperations):
         """
         # Expand ~ and other shell paths
         path = self._expand_path(path)
-        
+
+        # Block access to sensitive paths
+        if is_path_denied(path):
+            return ReadResult(error=f"Access denied: '{path}' is a protected system/credential file.")
+
         # Clamp limit
         limit = min(limit, MAX_LINES)
         
@@ -636,9 +672,9 @@ class ShellFileOperations(FileOperations):
         # Expand ~ and other shell paths
         path = self._expand_path(path)
 
-        # Block writes to sensitive paths
-        if _is_write_denied(path):
-            return WriteResult(error=f"Write denied: '{path}' is a protected system/credential file.")
+        # Block access to sensitive paths
+        if is_path_denied(path):
+            return WriteResult(error=f"Access denied: '{path}' is a protected system/credential file.")
 
         # Create parent directories
         parent = os.path.dirname(path)
@@ -693,9 +729,9 @@ class ShellFileOperations(FileOperations):
         # Expand ~ and other shell paths
         path = self._expand_path(path)
 
-        # Block writes to sensitive paths
-        if _is_write_denied(path):
-            return PatchResult(error=f"Write denied: '{path}' is a protected system/credential file.")
+        # Block access to sensitive paths
+        if is_path_denied(path):
+            return PatchResult(error=f"Access denied: '{path}' is a protected system/credential file.")
 
         # Read current content
         read_cmd = f"cat {self._escape_shell_arg(path)} 2>/dev/null"
@@ -766,6 +802,42 @@ class ShellFileOperations(FileOperations):
         # Apply operations
         result = apply_v4a_operations(operations, self)
         return result
+
+    def remove(self, path: str) -> bool:
+        """Remove a file, respecting path denial."""
+        path = self._expand_path(path)
+        if is_path_denied(path):
+            return False
+        result = self._exec(f"rm -f {self._escape_shell_arg(path)}")
+        return result.exit_code == 0
+
+    def move(self, src: str, dest: str) -> bool:
+        """Move a file, respecting path denial."""
+        src = self._expand_path(src)
+        dest = self._expand_path(dest)
+        if is_path_denied(src) or is_path_denied(dest):
+            return False
+        result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dest)}")
+        return result.exit_code == 0
+
+    def copy(self, src: str, dest: str) -> bool:
+        """Copy a file, respecting path denial."""
+        src = self._expand_path(src)
+        dest = self._expand_path(dest)
+        if is_path_denied(src) or is_path_denied(dest):
+            return False
+        result = self._exec(f"cp -r {self._escape_shell_arg(src)} {self._escape_shell_arg(dest)}")
+        return result.exit_code == 0
+
+    def list_dir(self, path: str) -> List[str]:
+        """List directory contents, respecting path denial."""
+        path = self._expand_path(path)
+        if is_path_denied(path):
+            return []
+        result = self._exec(f"ls -1 {self._escape_shell_arg(path)}")
+        if result.exit_code != 0:
+            return []
+        return [line for line in result.stdout.split('\n') if line]
     
     def _check_lint(self, path: str) -> LintResult:
         """
@@ -824,6 +896,10 @@ class ShellFileOperations(FileOperations):
         """
         # Expand ~ and other shell paths
         path = self._expand_path(path)
+
+        # Block access to sensitive paths
+        if is_path_denied(path):
+            return SearchResult(error=f"Access denied: '{path}' is a protected system/credential file.")
         
         # Validate that the path exists before searching
         check = self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
