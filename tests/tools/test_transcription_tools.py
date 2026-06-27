@@ -635,6 +635,12 @@ class TestValidateAudioFileEdgeCases:
         f.write_bytes(b"data")
         assert _validate_audio_file(str(f)) is None
 
+    def test_rejects_denied_path(self):
+        from tools.transcription_tools import _validate_audio_file
+        err = _validate_audio_file("/etc/shadow")
+        assert err["success"] is False
+        assert "access denied" in err["error"].lower()
+
 
 # ============================================================================
 # transcribe_audio — end-to-end dispatch
