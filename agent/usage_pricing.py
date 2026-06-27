@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from functools import lru_cache
 from typing import Dict
 
 
@@ -45,6 +46,7 @@ MODEL_PRICING = {
 DEFAULT_PRICING = {"input": 0.0, "output": 0.0}
 
 
+@lru_cache(maxsize=1024)
 def get_pricing(model_name: str) -> Dict[str, float]:
     if not model_name:
         return DEFAULT_PRICING
