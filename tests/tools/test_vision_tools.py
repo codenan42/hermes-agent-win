@@ -340,6 +340,21 @@ class TestErrorLoggingExcInfo:
             assert len(warning_records) >= 1
             assert warning_records[0].exc_info is not None
 
+    @pytest.mark.asyncio
+    async def test_local_path_denied(self):
+        """vision_analyze_tool should reject sensitive local paths."""
+        # Use a path that is definitely denied
+        sensitive_path = "/etc/shadow"
+
+        # We need to mock Path.is_file to return True for this path
+        with patch("tools.vision_tools.Path.is_file", return_value=True):
+            result = await vision_analyze_tool(sensitive_path, "describe this")
+            result_data = json.loads(result)
+
+            assert result_data["success"] is False
+            assert "access denied" in result_data["error"].lower()
+            assert "restricted" in result_data["analysis"].lower()
+
 
 # ---------------------------------------------------------------------------
 # check_vision_requirements & get_debug_session_info
