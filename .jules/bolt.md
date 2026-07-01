@@ -1,0 +1,3 @@
+## 2025-05-14 - Selective shallow copying for prompt caching
+**Learning:** `copy.deepcopy()` on large message histories (e.g., 2000+ messages) introduces significant O(N) latency (~15ms per call) that impacts agent responsiveness. Anthropic's prompt caching only modifies up to 4 specific messages, making 99.8% of the deep copy redundant.
+**Action:** Use selective shallow copying: `list(api_messages)` for the top-level list, and `.copy()` only for the specific message dictionaries that will receive a `cache_control` marker. Ensure nested structures (like `content` lists) are also shallow-copied if they are targets for mutation.
