@@ -26,6 +26,7 @@ Usage::
 import logging
 import os
 import shlex
+from tools.file_operations import is_path_denied
 import shutil
 import subprocess
 import tempfile
@@ -242,6 +243,13 @@ def _get_provider(stt_config: dict) -> str:
 
 def _validate_audio_file(file_path: str) -> Optional[Dict[str, Any]]:
     """Validate the audio file.  Returns an error dict or None if OK."""
+    if is_path_denied(file_path):
+        return {
+            "success": False,
+            "transcript": "",
+            "error": f"Access denied: '{file_path}' is a protected system/credential file.",
+        }
+
     audio_path = Path(file_path)
 
     if not audio_path.exists():
