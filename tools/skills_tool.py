@@ -439,10 +439,12 @@ def _parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
             body = content[end_match.end() + 3 :]
 
             try:
-                parsed = yaml.safe_load(yaml_content)
+                # BOLT OPTIMIZATION: Use CSafeLoader if available for ~7x faster parsing
+                loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                parsed = yaml.load(yaml_content, Loader=loader)
                 if isinstance(parsed, dict):
                     frontmatter = parsed
-                # yaml.safe_load returns None for empty frontmatter
+                # yaml.load returns None for empty frontmatter
             except yaml.YAMLError:
                 # Fallback: simple key:value parsing for malformed YAML
                 for line in yaml_content.strip().split("\n"):
@@ -512,7 +514,6 @@ def _parse_tags(tags_value) -> List[str]:
     return [t.strip().strip("\"'") for t in tags_value.split(",") if t.strip()]
 
 
-
 def _get_disabled_skill_names() -> Set[str]:
     """Load disabled skill names from config (once per call).
 
@@ -520,13 +521,17 @@ def _get_disabled_skill_names() -> Set[str]:
     the global disabled list.
     """
     import os
+
     try:
         from hermes_cli.config import load_config
+
         config = load_config()
         skills_cfg = config.get("skills", {})
         resolved_platform = os.getenv("HERMES_PLATFORM")
         if resolved_platform:
-            platform_disabled = skills_cfg.get("platform_disabled", {}).get(resolved_platform)
+            platform_disabled = skills_cfg.get("platform_disabled", {}).get(
+                resolved_platform
+            )
             if platform_disabled is not None:
                 return set(platform_disabled)
         return set(skills_cfg.get("disabled", []))
@@ -537,13 +542,17 @@ def _get_disabled_skill_names() -> Set[str]:
 def _is_skill_disabled(name: str, platform: str = None) -> bool:
     """Check if a skill is disabled in config."""
     import os
+
     try:
         from hermes_cli.config import load_config
+
         config = load_config()
         skills_cfg = config.get("skills", {})
         resolved_platform = platform or os.getenv("HERMES_PLATFORM")
         if resolved_platform:
-            platform_disabled = skills_cfg.get("platform_disabled", {}).get(resolved_platform)
+            platform_disabled = skills_cfg.get("platform_disabled", {}).get(
+                resolved_platform
+            )
             if platform_disabled is not None:
                 return name in platform_disabled
         return name in skills_cfg.get("disabled", [])
@@ -569,7 +578,6 @@ def _find_all_skills(*, skip_disabled: bool = False) -> List[Dict[str, Any]]:
 
     # Load disabled set once (not per-skill)
     disabled = set() if skip_disabled else _get_disabled_skill_names()
-
 
     for skill_md in SKILLS_DIR.rglob("SKILL.md"):
         if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
@@ -597,15 +605,17 @@ def _find_all_skills(*, skip_disabled: bool = False) -> List[Dict[str, Any]]:
                         break
 
             if len(description) > MAX_DESCRIPTION_LENGTH:
-                description = description[:MAX_DESCRIPTION_LENGTH - 3] + "..."
+                description = description[: MAX_DESCRIPTION_LENGTH - 3] + "..."
 
             category = _get_category_from_path(skill_md)
 
-            skills.append({
-                "name": name,
-                "description": description,
-                "category": category,
-            })
+            skills.append(
+                {
+                    "name": name,
+                    "description": description,
+                    "category": category,
+                }
+            )
 
         except (UnicodeDecodeError, PermissionError) as e:
             logger.debug("Failed to read skill file %s: %s", skill_md, e)
@@ -1110,18 +1120,22 @@ def skill_view(name: str, file_path: str = None, task_id: str = None) -> str:
             "content": content,
             "path": rel_path,
             "linked_files": linked_files if linked_files else None,
-            "usage_hint": "To view linked files, call skill_view(name, file_path) where file_path is e.g. 'references/api.md' or 'assets/config.yaml'"
-            if linked_files
-            else None,
+            "usage_hint": (
+                "To view linked files, call skill_view(name, file_path) where file_path is e.g. 'references/api.md' or 'assets/config.yaml'"
+                if linked_files
+                else None
+            ),
             "required_environment_variables": required_env_vars,
             "required_commands": [],
             "missing_required_environment_variables": remaining_missing_required_envs,
             "missing_required_commands": [],
             "setup_needed": setup_needed,
             "setup_skipped": capture_result["setup_skipped"],
-            "readiness_status": SkillReadinessStatus.SETUP_NEEDED.value
-            if setup_needed
-            else SkillReadinessStatus.AVAILABLE.value,
+            "readiness_status": (
+                SkillReadinessStatus.SETUP_NEEDED.value
+                if setup_needed
+                else SkillReadinessStatus.AVAILABLE.value
+            ),
         }
 
         setup_help = next((e["help"] for e in required_env_vars if e.get("help")), None)
