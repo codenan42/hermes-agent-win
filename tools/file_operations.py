@@ -36,12 +36,12 @@ from pathlib import Path
 
 
 # ---------------------------------------------------------------------------
-# Write-path deny list — blocks writes to sensitive system/credential files
+# Unified Path Access Control — blocks all access to sensitive files
 # ---------------------------------------------------------------------------
 
 _HOME = str(Path.home())
 
-WRITE_DENIED_PATHS = {
+PATH_DENIED_PATHS = {
     os.path.realpath(p) for p in [
         os.path.join(_HOME, ".ssh", "authorized_keys"),
         os.path.join(_HOME, ".ssh", "id_rsa"),
@@ -63,7 +63,7 @@ WRITE_DENIED_PATHS = {
     ]
 }
 
-WRITE_DENIED_PREFIXES = [
+PATH_DENIED_PREFIXES = [
     os.path.realpath(p) + os.sep for p in [
         os.path.join(_HOME, ".ssh"),
         os.path.join(_HOME, ".aws"),
@@ -75,15 +75,30 @@ WRITE_DENIED_PREFIXES = [
 ]
 
 
-def _is_write_denied(path: str) -> bool:
-    """Return True if path is on the write deny list."""
-    resolved = os.path.realpath(os.path.expanduser(path))
-    if resolved in WRITE_DENIED_PATHS:
-        return True
-    for prefix in WRITE_DENIED_PREFIXES:
-        if resolved.startswith(prefix):
+def is_path_denied(path: str) -> bool:
+    """Return True if path is on the access deny list (read, write, search)."""
+    if not path:
+        return False
+    try:
+        resolved = os.path.realpath(os.path.expanduser(path))
+        if resolved in PATH_DENIED_PATHS:
             return True
-    return False
+        # Ensure prefix match includes the trailing slash to avoid matching
+        # files that share a prefix with a denied directory (e.g. .ssh-backup)
+        resolved_with_slash = resolved + os.sep if not resolved.endswith(os.sep) else resolved
+        for prefix in PATH_DENIED_PREFIXES:
+            if resolved_with_slash.startswith(prefix) or resolved == prefix.rstrip(os.sep):
+                return True
+        return False
+    except Exception:
+        # Fail closed on resolution errors
+        return True
+
+
+# Backward compatibility aliases
+_is_write_denied = is_path_denied
+WRITE_DENIED_PATHS = PATH_DENIED_PATHS
+WRITE_DENIED_PREFIXES = PATH_DENIED_PREFIXES
 
 
 # =============================================================================
@@ -407,9 +422,14 @@ class ShellFileOperations(FileOperations):
                 slash_idx = rest.find('/')
                 username = rest[:slash_idx] if slash_idx >= 0 else rest
                 if username and re.fullmatch(r'[a-zA-Z0-9._-]+', username):
-                    expand_result = self._exec(f"echo {path}")
+                    # Only expand the ~username part to avoid command injection
+                    # in the remainder of the path.
+                    expand_result = self._exec(f"echo ~{username}")
                     if expand_result.exit_code == 0 and expand_result.stdout.strip():
-                        return expand_result.stdout.strip()
+                        expanded_user = expand_result.stdout.strip()
+                        if slash_idx >= 0:
+                            return expanded_user + rest[slash_idx:]
+                        return expanded_user
         
         return path
     
@@ -447,6 +467,10 @@ class ShellFileOperations(FileOperations):
         """
         # Expand ~ and other shell paths
         path = self._expand_path(path)
+
+        # Block reads to sensitive paths
+        if is_path_denied(path):
+            return ReadResult(error=f"Read denied: '{path}' is a protected system/credential file.")
         
         # Clamp limit
         limit = min(limit, MAX_LINES)
@@ -637,7 +661,7 @@ class ShellFileOperations(FileOperations):
         path = self._expand_path(path)
 
         # Block writes to sensitive paths
-        if _is_write_denied(path):
+        if is_path_denied(path):
             return WriteResult(error=f"Write denied: '{path}' is a protected system/credential file.")
 
         # Create parent directories
@@ -694,7 +718,7 @@ class ShellFileOperations(FileOperations):
         path = self._expand_path(path)
 
         # Block writes to sensitive paths
-        if _is_write_denied(path):
+        if is_path_denied(path):
             return PatchResult(error=f"Write denied: '{path}' is a protected system/credential file.")
 
         # Read current content
@@ -824,7 +848,11 @@ class ShellFileOperations(FileOperations):
         """
         # Expand ~ and other shell paths
         path = self._expand_path(path)
-        
+
+        # Block searches in sensitive paths
+        if is_path_denied(path):
+            return SearchResult(error=f"Search denied: '{path}' is a protected system/credential file.", total_count=0)
+
         # Validate that the path exists before searching
         check = self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
         if "not_found" in check.stdout:
