@@ -8,7 +8,6 @@ the conversation prefix. Uses 4 cache_control breakpoints (Anthropic max):
 Pure functions -- no class state, no AIAgent dependency.
 """
 
-import copy
 from typing import Any, Dict, List
 
 
@@ -32,9 +31,15 @@ def _apply_cache_marker(msg: dict, cache_marker: dict) -> None:
         return
 
     if isinstance(content, list) and content:
+        # Shallow copy the content list since we're going to mutate it or its last element
+        content = content.copy()
+        msg["content"] = content
         last = content[-1]
         if isinstance(last, dict):
+            # Shallow copy the last content block to avoid mutating the original
+            last = last.copy()
             last["cache_control"] = cache_marker
+            content[-1] = last
 
 
 def apply_anthropic_cache_control(
@@ -46,11 +51,14 @@ def apply_anthropic_cache_control(
     Places up to 4 cache_control breakpoints: system prompt + last 3 non-system messages.
 
     Returns:
-        Deep copy of messages with cache_control breakpoints injected.
+        New list of messages with cache_control breakpoints injected.
+        Only the targeted messages and their content blocks are shallow-copied.
     """
-    messages = copy.deepcopy(api_messages)
-    if not messages:
-        return messages
+    if not api_messages:
+        return api_messages
+
+    # Shallow copy the list of messages
+    messages = api_messages.copy()
 
     marker = {"type": "ephemeral"}
     if cache_ttl == "1h":
@@ -58,13 +66,19 @@ def apply_anthropic_cache_control(
 
     breakpoints_used = 0
 
+    # System prompt caching
     if messages[0].get("role") == "system":
+        # Shallow copy the system message before mutating
+        messages[0] = messages[0].copy()
         _apply_cache_marker(messages[0], marker)
         breakpoints_used += 1
 
+    # Rolling window for the last 3 non-system messages
     remaining = 4 - breakpoints_used
     non_sys = [i for i in range(len(messages)) if messages[i].get("role") != "system"]
     for idx in non_sys[-remaining:]:
+        # Shallow copy each targeted message before mutating
+        messages[idx] = messages[idx].copy()
         _apply_cache_marker(messages[idx], marker)
 
     return messages
