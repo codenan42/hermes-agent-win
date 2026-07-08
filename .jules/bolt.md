@@ -1,0 +1,3 @@
+## 2025-05-14 - Redundant Skill I/O and Heavy Tool Imports
+**Learning:** During system prompt assembly, each skill file was being read twice and parsed multiple times. Furthermore, importing `tools.skills_tool` inside the assembly loop triggered heavy side-effect imports from the `tools` package (e.g., `firecrawl`, `openai`), adding significant latency and making unit tests fragile in environments missing those dependencies.
+**Action:** Consolidate skill loading into a single-pass `_load_skill_data` function and implement local, lightweight parsing/platform-check logic in `agent/prompt_builder.py` to avoid the `tools` package dependency during high-frequency prompt construction. Use `yaml.CSafeLoader` where available for a 10x speedup in YAML parsing.

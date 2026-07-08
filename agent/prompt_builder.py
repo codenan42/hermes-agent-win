@@ -8,7 +8,9 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Any, Dict, Tuple
+
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -172,21 +174,61 @@ CONTEXT_TRUNCATE_TAIL_RATIO = 0.2
 # Skills index
 # =========================================================================
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
-    """Read a SKILL.md once and return platform compatibility, frontmatter, and description.
+def _load_skill_data(skill_file: Path) -> tuple[bool, dict, str, dict]:
+    """Read a SKILL.md once and return compatibility, frontmatter, description, and conditions.
 
-    Returns (is_compatible, frontmatter, description). On any error, returns
-    (True, {}, "") to err on the side of showing the skill.
+    Consolidates I/O and parsing to avoid reading the same file multiple times
+    during system prompt assembly. Self-contained to avoid heavy tools package
+    side effects during system prompt construction.
+
+    Returns:
+        (is_compatible, frontmatter, description, conditions)
     """
     try:
-        from tools.skills_tool import _parse_frontmatter, skill_matches_platform
-
         raw = skill_file.read_text(encoding="utf-8")[:2000]
-        frontmatter, _ = _parse_frontmatter(raw)
 
-        if not skill_matches_platform(frontmatter):
-            return False, {}, ""
+        # 1. Parse frontmatter locally to avoid tools.skills_tool dependency
+        frontmatter: Dict[str, Any] = {}
+        if raw.startswith("---"):
+            end_match = re.search(r"\n---\s*\n", raw[3:])
+            if end_match:
+                yaml_content = raw[3 : end_match.start() + 3]
+                try:
+                    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+                    parsed = yaml.load(yaml_content, Loader=loader)
+                    if isinstance(parsed, dict):
+                        frontmatter = parsed
+                except Exception:
+                    # Fallback: simple key:value parsing for malformed YAML
+                    for line in yaml_content.strip().split("\n"):
+                        if ":" in line:
+                            key, value = line.split(":", 1)
+                            frontmatter[key.strip()] = value.strip()
 
+        if not frontmatter:
+            return True, {}, "", {}
+
+        # 2. Check platform compatibility locally
+        is_compatible = True
+        platforms = frontmatter.get("platforms")
+        if platforms:
+            if not isinstance(platforms, list):
+                platforms = [platforms]
+            import sys
+            current = sys.platform
+            mapping = {"macos": "darwin", "linux": "linux", "windows": "win32"}
+            match = False
+            for p in platforms:
+                mapped = mapping.get(str(p).lower().strip(), str(p).lower().strip())
+                if current.startswith(mapped):
+                    match = True
+                    break
+            is_compatible = match
+
+        if not is_compatible:
+            return False, frontmatter, "", {}
+
+        # 3. Description (truncated for index)
         desc = ""
         raw_desc = frontmatter.get("description", "")
         if raw_desc:
@@ -194,28 +236,22 @@ def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
             if len(desc) > 60:
                 desc = desc[:57] + "..."
 
-        return True, frontmatter, desc
-    except Exception as e:
-        logger.debug("Failed to parse skill file %s: %s", skill_file, e)
-        return True, {}, ""
-
-
-def _read_skill_conditions(skill_file: Path) -> dict:
-    """Extract conditional activation fields from SKILL.md frontmatter."""
-    try:
-        from tools.skills_tool import _parse_frontmatter
-        raw = skill_file.read_text(encoding="utf-8")[:2000]
-        frontmatter, _ = _parse_frontmatter(raw)
-        hermes = frontmatter.get("metadata", {}).get("hermes", {})
-        return {
+        # 4. Conditional activation rules
+        metadata = frontmatter.get("metadata") or {}
+        hermes = metadata.get("hermes") or {}
+        conditions = {
             "fallback_for_toolsets": hermes.get("fallback_for_toolsets", []),
             "requires_toolsets": hermes.get("requires_toolsets", []),
             "fallback_for_tools": hermes.get("fallback_for_tools", []),
             "requires_tools": hermes.get("requires_tools", []),
         }
+
+        return True, frontmatter, desc, conditions
     except Exception as e:
-        logger.debug("Failed to read skill conditions from %s: %s", skill_file, e)
-        return {}
+        logger.debug("Failed to load skill data from %s: %s", skill_file, e)
+        return True, {}, "", {}
+
+
 
 
 def _skill_should_show(
@@ -272,11 +308,10 @@ def build_skills_system_prompt(
     # -> category "mlops/training", skill "axolotl"
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     for skill_file in skills_dir.rglob("SKILL.md"):
-        is_compatible, _, desc = _parse_skill_file(skill_file)
+        is_compatible, _, desc, conditions = _load_skill_data(skill_file)
         if not is_compatible:
             continue
         # Skip skills whose conditional activation rules exclude them
-        conditions = _read_skill_conditions(skill_file)
         if not _skill_should_show(conditions, available_tools, available_toolsets):
             continue
         rel_path = skill_file.relative_to(skills_dir)
