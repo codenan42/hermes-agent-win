@@ -4,3 +4,8 @@
 **Vulnerability:** Common sensitive data like Basic Auth headers, session cookies, and CSRF tokens were not being redacted from logs and tool outputs, potentially leading to credential leakage.
 **Learning:** The redaction system relied on a specific list of prefixes and keys. As the application expands into more integrations (e.g., gateway messengers, web tools), the surface area for sensitive data leakage increases.
 **Prevention:** Regularly audit the types of data flowing through tools and logs. Use broad patterns for standard authentication schemes (Basic, Bearer) and common sensitive identifiers (cookie, session, csrf) to ensure defense in depth.
+
+## 2025-05-14 - [Unified Path Access Control]
+**Vulnerability:** Restricting only write operations leaves sensitive credentials (e.g., .env, SSH keys) exposed to read and search tools; a unified access control system must explicitly block all access types to those paths to prevent data exfiltration.
+**Learning:** Security gaps exist when access control is applied inconsistently across different toolsets (file tools vs vision tools vs transcription tools). A centralized check is essential.
+**Prevention:** Centralize path-based security checks in a single utility (`is_path_denied`) and ensure it is integrated into ALL tools that handle file paths before they reach the filesystem layer. Use `os.path.realpath` to prevent bypass via symlinks or path traversal.
